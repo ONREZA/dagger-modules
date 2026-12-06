@@ -162,7 +162,7 @@ async function detectChangesFromGit(
     return forcedResult(services, groups, commitSha, shortSha, timestamp, lastTag);
   }
 
-  const changedFiles = await listChangedFiles(gitCtr, lastTag);
+  const changedFiles = await listChangedFiles(lastTag, (args) => gitCtr.withExec(["git", ...args]).stdout());
   return detectChangesForFiles(changedFiles, services, groups, {
     commitSha,
     shortSha,
@@ -311,12 +311,12 @@ export async function resolveExplicitBaseRef(
   return resolved;
 }
 
-async function listChangedFiles(gitCtr: ReturnType<typeof dag.container>, lastTag: string): Promise<string[]> {
-  const changedFilesRaw = (
-    await gitCtr.withExec(["git", "diff", "--no-renames", "--name-only", lastTag, "HEAD"]).stdout()
-  ).trim();
-  if (!changedFilesRaw) return [];
-  return changedFilesRaw.split("\n").filter(Boolean);
+export async function listChangedFiles(
+  base: string,
+  runGit: (args: string[]) => Promise<string>,
+): Promise<string[]> {
+  const paths = await runGit(["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"]);
+  return paths.split("\0").filter(Boolean);
 }
 
 function forcedResult(
@@ -366,7 +366,7 @@ function globToRegex(pattern: string): RegExp {
       );
     }
     const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`^${escaped}/.+`);
+    return new RegExp(`^${escaped}/.+`, "s");
   }
   if (pattern.includes("*") || pattern.includes("?") || pattern.includes("[")) {
     throw new Error(

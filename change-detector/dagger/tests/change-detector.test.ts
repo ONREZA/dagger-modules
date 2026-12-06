@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { detectChangesForFiles, resolveExplicitBaseRef, toDetectResult } from "../src/index.js";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectChangesForFiles, listChangedFiles, resolveExplicitBaseRef, toDetectResult } from "../src/index.js";
 
 const METADATA = {
   commitSha: "0123456789abcdef",
@@ -19,6 +23,44 @@ const SERVICES = [
 ];
 
 describe("change-detector", () => {
+  test("keeps literal Git paths when detecting changes between committed trees", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "change-detector-paths-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repository, encoding: "utf8" });
+    const prefix = "apps/api/";
+    try {
+      git("init", "--quiet");
+      git("config", "user.name", "Change Detector Fixture");
+      git("config", "user.email", "fixture@example.test");
+      git("config", "core.quotePath", "true");
+      git("config", "commit.gpgsign", "false");
+      git("config", "core.hooksPath", "/dev/null");
+      mkdirSync(join(repository, prefix), { recursive: true });
+      writeFileSync(join(repository, prefix, "old.ts"), "original\n");
+      git("add", "--", prefix);
+      git("commit", "--quiet", "-m", "baseline");
+      const base = git("rev-parse", "HEAD").trim();
+      expect(await listChangedFiles(base, async (args) => git(...args))).toEqual([]);
+
+      const unicode = prefix + "тест.ts";
+      const whitespace = prefix + "\nстрока\t с пробелом ";
+      const backslash = prefix + "literal\\name.ts";
+      renameSync(join(repository, prefix, "old.ts"), join(repository, unicode));
+      writeFileSync(join(repository, whitespace), "whitespace\n");
+      writeFileSync(join(repository, backslash), "backslash\n");
+      git("add", "--", prefix);
+      git("commit", "--quiet", "-m", "change files");
+      writeFileSync(join(repository, prefix, "untracked.ts"), "not committed\n");
+
+      const paths = await listChangedFiles(base, async (args) => git(...args));
+      expect([...paths].sort()).toEqual([prefix + "old.ts", unicode, whitespace, backslash].sort());
+      const result = detectChangesForFiles(paths, SERVICES, GROUPS, METADATA);
+      expect(result.services.api).toBe(true);
+      expect(result.reasons.services.api.paths).toEqual(paths);
+    } finally {
+      rmSync(repository, { recursive: true, force: true });
+    }
+  });
+
   test("reports group-only changes without service rebuilds", () => {
     const result = detectChangesForFiles(["db/migrations/001.sql"], SERVICES, GROUPS, METADATA);
 
